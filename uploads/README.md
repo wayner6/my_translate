@@ -1,6 +1,6 @@
 # 网页样本
 
-以后请按站点建子目录上传需要适配的 HTML；netcup 样本放在 `uploads/Netcup/`，绿云放在 `uploads/GreenCloud/`。建议按页面命名，例如 `products.html`、`invoices.html`，并提供对应网址。配合最新版 my_translate 和导出器时，无需关闭翻译，会自动导出本项目翻译前的原文。若使用其他翻译工具，请先恢复原文。
+已支持的网站补翻译时，优先用导出脚本的“导出未翻译文字”，不必逐页导出 HTML。第一次适配新网站，或需要页面结构时，再按站点建子目录上传 HTML；netcup 样本放在 `uploads/Netcup/`，绿云放在 `uploads/GreenCloud/`。建议按页面命名，例如 `products.html`、`invoices.html`，并提供对应网址。配合最新版 my_translate 和导出器时，无需关闭翻译，会自动导出本项目翻译前的原文。若使用其他翻译工具，请先恢复原文。
 
 推荐安装或更新项目的 `snapshot-export.user.js`（至少 0.2.0），按 Alt+Shift+E 或在篡改猴菜单中选择“导出当前页面”，省去手动复制 DOM。新版会区分常见 action 页面，并加强工单主题和服务选项脱敏。只采集当前已加载的内容，不自动点击或爬取其他页面；导出包含不少已加载的隐藏下拉菜单，无需每项单独打开。
 

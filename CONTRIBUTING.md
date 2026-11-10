@@ -38,7 +38,7 @@ npm test
 
 ## 新增站点
 
-1. 用导出脚本采集英文界面，样本放在 `uploads/<站点>/`。从 HTML 中的 `meta[name="snapshot-url"]` 读取网址；占位符不能当作真实账号、参数值或翻译词条。不要执行样本脚本。
+1. 用导出脚本的“导出当前页面”采集英文界面，样本放在 `uploads/<站点>/`。从 HTML 中的 `meta[name="snapshot-url"]` 读取网址；占位符不能当作真实账号、参数值或翻译词条。不要执行样本脚本。
 2. 在 `src/sites/<id>.js` 写站点配置：使用独立 IIFE，先检查 `location.origin`（以及必要的路径），再调用 `siteKit.start`。文件内不添加 `==UserScript==` 元数据。例如：
 
    ```js
@@ -98,6 +98,24 @@ npm test
    ```
 
 `npm test` 会先检查产物是否与源码一致；如果提示未同步，先重新构建。`npm run build:check` 可单独检查，不修改文件。
+
+## 给已有站点补翻译
+
+站点接入后不需要再逐页导出。引擎会把翻译范围内、词库没有命中的界面文字记在该网站的 localStorage（键名 `my_translate:missing`，最多 500 条），导出脚本的“导出未翻译文字”把它下载成 JSON 并清空：
+
+```json
+{
+  "site": "https://console.example.com",
+  "missing": [
+    { "text": "Upgrade Options", "kind": "text", "page": "/billing/clientarea.php?action=productdetails&id=…", "at": "#panel h3.panel-title" }
+  ]
+}
+```
+
+- `kind` 是 `text` 或 `placeholder`；`page` 只保留路径、参数名和简单的参数值；`at` 是所在元素及最近一个带 id 的祖先，可用来写 `within`。
+- 固定文字加进 `terms`；含数字、姓名、日期的句子写成 `patterns`；整块是数据的区域加进 `skipped` 或 `data`，以后就不会再被收集。
+- 需要保持原样的固定词（如产品系列名）写成译文与原文相同，例如 `'KVM VPS': 'KVM VPS'`，也不会再被收集。
+- 不收集的内容：`skipped`、`data` 排除的区域，`tbody`、`option`、输入内容，超过 300 字的文字，以及含邮箱、IP 或 5 位以上数字的文字。
 
 ## 适配原则
 

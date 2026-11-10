@@ -10,7 +10,7 @@ const tick = dom => new Promise(resolve => dom.window.setTimeout(resolve, 0));
 function setup(html, url) {
     const dom = new JSDOM(html, { url, runScripts: 'outside-only' });
     let exportPage, result;
-    dom.window.GM_registerMenuCommand = (label, action) => { exportPage = action; };
+    dom.window.GM_registerMenuCommand = (label, action) => { if (label.includes('导出当前页面')) exportPage = action; };
     dom.window.Blob = class { constructor(parts) { result = parts.join(''); } };
     dom.window.URL.createObjectURL = () => 'blob:sample';
     dom.window.URL.revokeObjectURL = () => {};

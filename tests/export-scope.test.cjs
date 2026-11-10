@@ -26,7 +26,7 @@ test('任意 HTTP/HTTPS 站点可手动导出，初始不采集、不发请求�
         });
         const before = dom.window.document.documentElement.outerHTML;
         let exportPage, requests = 0, downloads = 0, content;
-        dom.window.GM_registerMenuCommand = (label, callback) => { exportPage = callback; };
+        dom.window.GM_registerMenuCommand = (label, callback) => { if (label.includes('导出当前页面')) exportPage = callback; };
         dom.window.fetch = () => requests++;
         dom.window.Blob = class { constructor(parts) { content = parts.join(''); } };
         dom.window.URL.createObjectURL = () => 'blob:snapshot';

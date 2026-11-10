@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         my_translate
 // @namespace    local.my-translate
-// @version      0.9.0
+// @version      0.10.0
 // @description  指定网站界面的本地简体中文汉化，按站点选择规则，保留用户数据及产品名称。
 // @homepageURL  https://github.com/wayner6/my_translate
 // @supportURL   https://github.com/wayner6/my_translate/issues
@@ -98,9 +98,29 @@ const siteKit = (() => {
     const neverTranslated = 'script, style, noscript, textarea, option:not([value]), pre, code, [contenteditable]:not([contenteditable="false"]), .notranslate, [translate="no"]';
     const unnamedButtons = 'input[type="submit"]:not([name]), input[type="button"]:not([name]), input[type="reset"]:not([name])';
     const namedSubmits = 'input[type="submit"][name]';
+    // 未翻译的界面文字记在本站的 localStorage 里，由导出脚本取走；不上传，也不记录输入内容。
+    const missingKey = 'my_translate:missing';
+    const missingLimit = 500;
+    // 像界面文字才收集：有连续字母、还不是中文，且不含邮箱、IP 或长数字。
+    const collectable = text => text.length <= 300 && /\p{L}{2}/u.test(text) && !/[\u3400-\u9fff]/.test(text)
+        && !/@|\d{5}|(?:\d{1,3}\.){3}\d{1,3}/.test(text);
+
+    // 页面线索只保留路径和参数名；参数值是简单单词才保留，编号和令牌一律隐藏。
+    function describePage() {
+        const path = location.pathname.replace(/\/\d+(?=\/|$)/g, '/…');
+        const params = [...new URLSearchParams(location.search)].map(([key, value]) => `${key}=${/^[a-z_-]{1,30}$/i.test(value) ? value : '…'}`);
+        return params.length ? `${path}?${params.join('&')}` : path;
+    }
+
+    // 位置线索：所在元素的标签、id 和类名，以及最近一个带 id 的祖先。
+    function describeElement(element) {
+        const own = element.localName + (element.id ? `#${element.id}` : '') + [...element.classList].slice(0, 3).map(name => `.${name}`).join('');
+        const anchor = element.id ? null : element.parentElement?.closest('[id]');
+        return anchor ? `#${anchor.id} ${own}` : own;
+    }
 
     // 合并同一批变动；范围外的节点只检查其中新出现的翻译区域，不逐个遍历文字。
-    function observe(scope, translate, attributeFilter) {
+    function observe(scope, translate, attributeFilter, done) {
         new MutationObserver(records => {
             const pending = new Set();
             for (const record of records) {
@@ -114,6 +134,7 @@ const siteKit = (() => {
                 if (element.closest(scope)) translate(node);
                 else if (node === element) for (const root of element.querySelectorAll(scope)) translate(root);
             }
+            done();
         }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter });
     }
 
@@ -125,6 +146,7 @@ const siteKit = (() => {
     // site.scoped     [{ page, within, terms }]：只在某个页面或区域才成立的译法，优先于全站词库
     // site.patterns   [{ page, within, attribute, match, replace }]：含变量的句子，只替换固定部分
     // page 是站点根据网址算出的布尔值，省略表示所有页面。
+    // 需要保持原样的词（如产品名）可以写成译文与原文相同，这样就不会被当作未翻译文字收集。
     function start(site) {
         const { scope, data = [], eligible, attributes = ['title', 'placeholder', 'aria-label'], namedSubmitHints = false } = site;
         const skipped = site.skipped ? `${neverTranslated}, ${site.skipped}` : neverTranslated;
@@ -156,13 +178,40 @@ const siteKit = (() => {
             return !eligible || eligible(element);
         }
 
+        const page = describePage();
+        const seen = new Set();
+        let fresh = [];
+
+        // 记录范围内、可翻译位置上词库没有的文字。表格正文和下拉选项多为数据，不收集。
+        function collect(text, element, kind) {
+            if (seen.has(text) || !collectable(text)) return;
+            seen.add(text);
+            if (element.closest('tbody, option') || !allowed(element, kind === 'text')) return;
+            fresh.push({ text, kind, page, at: describeElement(element) });
+        }
+
+        function flush() {
+            if (!fresh.length) return;
+            const added = fresh;
+            fresh = [];
+            try {
+                const parsed = JSON.parse(localStorage.getItem(missingKey) || '[]');
+                const stored = Array.isArray(parsed) ? parsed : [];
+                const known = new Set(stored.map(entry => entry.text));
+                for (const entry of added) if (stored.length < missingLimit && !known.has(entry.text)) stored.push(entry);
+                localStorage.setItem(missingKey, JSON.stringify(stored));
+            } catch { /* 存储不可用时放弃收集，不影响翻译。 */ }
+        }
+
         function translateText(node) {
             const parent = node.parentElement;
             if (!parent) return;
             const original = normalize(node.data);
+            if (!original) return;
             // 先查词库：绝大多数文字不在词库中，不必再做选择器判断。
-            const translated = original && lookup(original, parent);
-            if (!translated || translated === original || !allowed(parent, true)) return;
+            const translated = lookup(original, parent);
+            if (!translated) { collect(original, parent, 'text'); return; }
+            if (translated === original || !allowed(parent, true)) return;
             // 只替换首尾空白之间的文字，保留原有缩进和换行。
             translationState.text(node, node.data.replace(/\S(?:[\s\S]*\S)?/, () => translated));
         }
@@ -170,8 +219,10 @@ const siteKit = (() => {
         function translateElement(element) {
             for (const name of attributes) {
                 const original = normalize(element.getAttribute(name) || '');
-                const translated = original && lookup(original, element, name);
+                if (!original) continue;
+                const translated = lookup(original, element, name);
                 if (translated && allowed(element)) translationState.attribute(element, name, translated);
+                else if (!translated && name === 'placeholder') collect(original, element, name);
             }
             const button = element.matches(unnamedButtons);
             if (!button && !(namedSubmitHints && element.matches(namedSubmits))) return;
@@ -195,7 +246,8 @@ const siteKit = (() => {
 
         // 只处理站点自身的区域，不扫描其他扩展注入的界面。
         for (const root of document.querySelectorAll(scope)) translate(root);
-        observe(scope, translate, [...attributes, 'value']);
+        flush();
+        observe(scope, translate, [...attributes, 'value'], flush);
     }
 
     return { normalize, start };

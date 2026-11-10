@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         my_translate 一键脱敏导出
 // @namespace    local.my-translate.export
-// @version      0.2.2
-// @description  导出当前已加载的 HTML 样本，清除已知个人资料、令牌、输入值和脚本；不自动点击或上传。
+// @version      0.3.0
+// @description  导出当前已加载的 HTML 样本，或翻译脚本收集到的未翻译文字；清除已知个人资料、令牌、输入值和脚本，不自动点击或上传。
 // @match        http://*/*
 // @match        https://*/*
 // @grant        GM_registerMenuCommand
@@ -148,6 +148,15 @@
     }
     if (!['http:', 'https:'].includes(location.protocol)) return;
 
+    function save(content, type, name) {
+        const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
     function download() {
         let html;
         try {
@@ -156,19 +165,38 @@
         } finally {
             document.dispatchEvent(new Event('my_translate:export-end'));
         }
-        const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
-        const link = document.createElement('a');
-        link.href = url;
         const route = location.pathname.replace(/[^a-z0-9_-]+/gi, '_').slice(0, 80);
         const params = new URLSearchParams(location.search);
         const action = params.get('action');
         const suffix = ['services', 'invoices', 'quotes', 'details', 'productdetails'].includes(action) ? `_${action}` : '';
         const moduleFilter = params.has('module') ? '_filtered' : '';
-        link.download = `${location.hostname}${route}${suffix}${moduleFilter}-${Date.now()}.html`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        save(html, 'text/html', `${location.hostname}${route}${suffix}${moduleFilter}-${Date.now()}.html`);
+    }
+
+    // 翻译脚本把词库里没有的界面文字记在本站的 localStorage；这里取出、过滤并清空。
+    function downloadMissing() {
+        const key = 'my_translate:missing';
+        let stored = [];
+        try { stored = JSON.parse(localStorage.getItem(key) || '[]'); } catch { /* 内容损坏时按空列表处理。 */ }
+        // 姓名等隐私值要从英文原文中识别，所以和导出页面一样临时还原。
+        let secrets;
+        try {
+            document.dispatchEvent(new Event('my_translate:export-start'));
+            secrets = collectSecrets(document);
+        } finally {
+            document.dispatchEvent(new Event('my_translate:export-end'));
+        }
+        const missing = (Array.isArray(stored) ? stored : []).filter(entry => entry && typeof entry.text === 'string'
+            && !/@|(?:\d{1,3}\.){3}\d{1,3}/.test(entry.text) && !secrets.some(secret => entry.text.includes(secret)));
+        if (!missing.length) {
+            alert('还没有收集到未翻译的文字。先装好翻译脚本，再浏览几个页面试试。');
+            return;
+        }
+        save(JSON.stringify({ site: location.origin, missing }, null, 2), 'application/json', `${location.hostname}-missing-${Date.now()}.json`);
+        localStorage.removeItem(key);
     }
     GM_registerMenuCommand('导出当前页面（自动脱敏，分享前仍需检查）', download);
+    GM_registerMenuCommand('导出未翻译文字（分享前仍需检查）', downloadMissing);
     document.addEventListener('keydown', event => {
         if (event.altKey && event.shiftKey && event.code === 'KeyE' && !event.repeat) {
             event.preventDefault();

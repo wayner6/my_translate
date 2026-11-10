@@ -68,8 +68,8 @@ test('导出菜单和快捷键下载脱敏副本，不自动下载、点击业�
     let menuAction, clicks = 0, fetches = 0;
     const downloads = [], blobs = [];
     dom.window.GM_registerMenuCommand = (name, action) => {
-        assert.match(name, /导出当前页面/);
-        menuAction = action;
+        assert.match(name, /导出当前页面|导出未翻译文字/);
+        if (name.includes('导出当前页面')) menuAction = action;
     };
     dom.window.Blob = class { constructor(parts) { blobs.push(parts.join('')); } };
     dom.window.URL.createObjectURL = () => 'blob:local-snapshot';
@@ -112,7 +112,7 @@ test('导出文件名区分 action 和模块筛选，不泄露模块参数值', 
     const script = fs.readFileSync(path.join(__dirname, '../snapshot-export.user.js'), 'utf8');
     const dom = new JSDOM('<main></main>', { url: page + '?action=services&module=private-module', runScripts: 'outside-only' });
     let action, filename;
-    dom.window.GM_registerMenuCommand = (label, callback) => { action = callback; };
+    dom.window.GM_registerMenuCommand = (label, callback) => { if (label.includes('导出当前页面')) action = callback; };
     dom.window.URL.createObjectURL = () => 'blob:sample';
     dom.window.URL.revokeObjectURL = () => {};
     dom.window.HTMLAnchorElement.prototype.click = function () { filename = this.download; };
