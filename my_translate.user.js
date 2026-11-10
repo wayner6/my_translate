@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         my_translate
 // @namespace    local.my-translate
-// @version      0.8.1
+// @version      0.9.0
 // @description  指定网站界面的本地简体中文汉化，按站点选择规则，保留用户数据及产品名称。
 // @homepageURL  https://github.com/wayner6/my_translate
 // @supportURL   https://github.com/wayner6/my_translate/issues
@@ -91,14 +91,13 @@ const translationState = (() => {
     return { text, attribute };
 })();
 
-// 各站点共用的小工具；范围、词库和匹配规则仍由站点自己决定。
+// 各站点共用的翻译引擎：站点只提供范围、词库和少量规则，遍历、匹配和动态监听都在这里。
 const siteKit = (() => {
     const normalize = text => text.replace(/\s+/g, ' ').trim();
-
-    // 只替换首尾空白之间的文字，保留原有缩进和换行。
-    function replaceText(node, translated) {
-        translationState.text(node, node.data.replace(/\S(?:[\s\S]*\S)?/, () => translated));
-    }
+    // 任何站点都不翻译的区域。没有显式 value 的 option 以文字作为提交值，必须保留原文。
+    const neverTranslated = 'script, style, noscript, textarea, option:not([value]), pre, code, [contenteditable]:not([contenteditable="false"]), .notranslate, [translate="no"]';
+    const unnamedButtons = 'input[type="submit"]:not([name]), input[type="button"]:not([name]), input[type="reset"]:not([name])';
+    const namedSubmits = 'input[type="submit"][name]';
 
     // 合并同一批变动；范围外的节点只检查其中新出现的翻译区域，不逐个遍历文字。
     function observe(scope, translate, attributeFilter) {
@@ -118,7 +117,88 @@ const siteKit = (() => {
         }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter });
     }
 
-    return { normalize, replaceText, observe };
+    // site.scope      允许翻译的区域（选择器）
+    // site.skipped    站点自己的数据区域，整块不翻译
+    // site.data       [{ within, except }]：within 内的文字只有位于 except 中才翻译，属性不受影响
+    // site.eligible   可选，element => boolean，用于选择器表达不了的规则
+    // site.terms      全站词库，在 scope 内的任何页面生效
+    // site.scoped     [{ page, within, terms }]：只在某个页面或区域才成立的译法，优先于全站词库
+    // site.patterns   [{ page, within, attribute, match, replace }]：含变量的句子，只替换固定部分
+    // page 是站点根据网址算出的布尔值，省略表示所有页面。
+    function start(site) {
+        const { scope, data = [], eligible, attributes = ['title', 'placeholder', 'aria-label'], namedSubmitHints = false } = site;
+        const skipped = site.skipped ? `${neverTranslated}, ${site.skipped}` : neverTranslated;
+        const terms = new Map(Object.entries(site.terms));
+        const scoped = (site.scoped || []).filter(entry => entry.page !== false)
+            .map(entry => ({ within: entry.within, terms: new Map(Object.entries(entry.terms)) }));
+        const patterns = (site.patterns || []).filter(entry => entry.page !== false);
+        const word = text => terms.get(text);
+        const marked = [...attributes.map(name => `[${name}]`), unnamedButtons, namedSubmits].join(', ');
+
+        function lookup(text, element, attribute) {
+            for (const entry of scoped) {
+                const translated = entry.terms.get(text);
+                if (translated && (!entry.within || element.closest(entry.within))) return translated;
+            }
+            const translated = terms.get(text);
+            if (translated) return translated;
+            for (const pattern of patterns) {
+                if (pattern.attribute !== attribute) continue;
+                const match = pattern.match.exec(text);
+                if (match && (!pattern.within || element.closest(pattern.within))) return pattern.replace(match, word);
+            }
+            return undefined;
+        }
+
+        function allowed(element, isText) {
+            if (!element.closest(scope) || element.closest(skipped)) return false;
+            if (isText && data.some(rule => element.closest(rule.within) && !(rule.except && element.closest(rule.except)))) return false;
+            return !eligible || eligible(element);
+        }
+
+        function translateText(node) {
+            const parent = node.parentElement;
+            if (!parent) return;
+            const original = normalize(node.data);
+            // 先查词库：绝大多数文字不在词库中，不必再做选择器判断。
+            const translated = original && lookup(original, parent);
+            if (!translated || translated === original || !allowed(parent, true)) return;
+            // 只替换首尾空白之间的文字，保留原有缩进和换行。
+            translationState.text(node, node.data.replace(/\S(?:[\s\S]*\S)?/, () => translated));
+        }
+
+        function translateElement(element) {
+            for (const name of attributes) {
+                const original = normalize(element.getAttribute(name) || '');
+                const translated = original && lookup(original, element, name);
+                if (translated && allowed(element)) translationState.attribute(element, name, translated);
+            }
+            const button = element.matches(unnamedButtons);
+            if (!button && !(namedSubmitHints && element.matches(namedSubmits))) return;
+            const translated = lookup(normalize(element.value), element, 'value');
+            if (!translated || !allowed(element)) return;
+            if (button) translationState.attribute(element, 'value', translated);
+            // 具名提交按钮的 value 会参与提交，只增加中文提示，不改变业务值。
+            else for (const name of ['title', 'aria-label']) {
+                if (!element.hasAttribute(name)) translationState.attribute(element, name, translated);
+            }
+        }
+
+        function translate(root) {
+            if (root.nodeType === Node.TEXT_NODE) { translateText(root); return; }
+            if (root.nodeType !== Node.ELEMENT_NODE || root.closest(skipped)) return;
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) translateText(walker.currentNode);
+            if (root.matches(marked)) translateElement(root);
+            for (const element of root.querySelectorAll(marked)) translateElement(element);
+        }
+
+        // 只处理站点自身的区域，不扫描其他扩展注入的界面。
+        for (const root of document.querySelectorAll(scope)) translate(root);
+        observe(scope, translate, [...attributes, 'value']);
+    }
+
+    return { normalize, start };
 })();
 
 // netcup CCP
@@ -126,7 +206,9 @@ const siteKit = (() => {
     'use strict';
     if (location.origin !== 'https://www.customercontrolpanel.de') return;
 
-    const common = new Map(Object.entries({
+    // 全站词库：在翻译范围内的任何页面都生效。只在个别页面成立的译法放到下面的 scoped。
+    const terms = {
+        // 导航
         'Overview': '概览',
         'Products': '产品',
         'Domains': '域名',
@@ -140,11 +222,18 @@ const siteKit = (() => {
         'Log out': '退出登录',
         'netcup Shop': 'netcup 商店',
         'netcup Customer Forum': 'netcup 用户论坛',
-    }));
-
-    // 按文本节点匹配：保留原有链接、图标、强调标签和事件监听器。
-    const overview = new Map(Object.entries({
-        'Overview': '概览',
+        // 列表和弹窗的通用文字
+        'Search': '搜索',
+        'Reset Search': '重置搜索',
+        'Explanation': '说明',
+        'Result': '结果',
+        'Entries per Page': '每页条数',
+        'All': '全部',
+        'Hosting': '主机',
+        'Order': '订购',
+        'Error': '错误',
+        'Close': '关闭',
+        // 概览 start.php
         'Welcome to the Customer Control Panel. Here you can get an overview of your domains, hosting packages and invoices. We also provide you with a contact form.':
             '欢迎使用客户控制面板。您可以在这里查看域名、主机套餐和账单概况，也可以通过联系表单与我们联系。',
         'Outstanding invoices': '待付账单',
@@ -160,9 +249,6 @@ const siteKit = (() => {
         'Link CCP account with Forum account': '关联 CCP 账号与论坛账号',
         'Your rating on Trustpilot helps us': '您在 Trustpilot 上的评价对我们很有帮助',
         'We would be delighted if you would take a moment to share': '欢迎您抽空分享',
-        'your experience': '您的使用体验',
-        'with us': '，发布平台为',
-        'on Trustpilot': 'Trustpilot',
         '. Your feedback will help others and show us what we can do better. To ensure that the review is based on a genuine customer experience, clicking the button will submit your name and email address to Trustpilot for review submission. Thank you for your support!':
             '。您的反馈可以帮助其他用户，也能帮助我们改进服务。为确保评价来自真实客户，点击按钮会将您的姓名和电子邮箱地址提交给 Trustpilot，用于发布评价。感谢您的支持！',
         'Submit Trustpilot rating': '提交 Trustpilot 评价',
@@ -175,221 +261,165 @@ const siteKit = (() => {
         'Get insider knowledge on exclusive news, tips, and offers and secure a 5 euro welcome voucher by subscribing to our newsletter.':
             '订阅我们的邮件通讯，获取独家资讯、实用技巧及优惠信息，并领取一张 5 欧元迎新优惠券。',
         'Learn more': '了解更多',
-        'job opportunities': '招聘信息',
-        'WANTED: COLLEAGUES WANTED!': '诚聘新同事！',
-        'We are looking for you as': '我们正在招聘：',
-        'Senior Linux System Administrator - Infrastructure (m/w/d)': '高级 Linux 系统管理员 — 基础设施（不限性别）',
-        'in Vienna, Graz, Klagenfurt, Karlsruhe, Nuremberg, Remote.': '，工作地点：维也纳、格拉茨、克拉根福、卡尔斯鲁厄、纽伦堡，或远程办公。',
-        'Check job now >': '查看职位 >',
-        "You're a Linux expert? Excited about working with cutting-edge hardware? Interested in managing large-scale server environments across multiple continents and further developing complex infrastructures? Perfect!":
-            '您精通 Linux，热衷于使用前沿硬件，希望管理横跨多个大洲的大规模服务器环境并持续完善复杂的基础设施？这份工作正适合您！',
-        "You can work fully remotely in this role or come to the office at any of our listed locations as often as you like. Sounds good? Then we'd love to hear from you!":
-            '该职位支持完全远程办公，您也可以按自己的意愿前往上述任一办公地点。感兴趣的话，欢迎联系我们！',
-        'CHECK OPEN VACANCIES >': '查看所有在招职位 >',
-        "+++ BE YOURSELF - BECAUSE THAT'S HOW WE WANT YOU TO BE +++": '+++ 做真实的自己，我们期待这样的您 +++',
-    }));
-
-    const listTerms = {
-        'Search': '搜索',
-        'Reset Search': '重置搜索',
-        'Explanation': '说明',
-        'Result': '结果',
-        'Entries per Page': '每页条数',
-        'All': '全部',
-        'Hosting': '主机',
-        'Order': '订购',
-        'Error': '错误',
-        'Close': '关闭',
-    };
-    const pageTerms = {
-        produkte: {
-            'Change of ownership': '所有权转移',
-            'Category': '类别',
-            'All Categories': '所有类别',
-            'Web hosting': '网站托管',
-            'Reseller Web Hosting': '分销网站托管',
-            'managed private server': '托管私有服务器',
-            'managed Cloud Cluster': '托管云集群',
-            'Server': '服务器',
-            'Software': '软件',
-            'Network': '网络',
-            'Service Level': '服务等级',
-            'Reseller Level': '分销商等级',
-            'GPU Server': 'GPU 服务器',
-            'Storage Server': '存储服务器',
-            'Individual': '定制产品',
-            'Here you will find an overview of your currently booked products.': '您可以在这里查看当前已订购的产品。',
-            'You have not ordered any products in this category.': '您尚未订购此类别的产品。',
-        },
-        domains: {
-            'External domains': '外部域名',
-            'Domain': '域名',
-            'Type': '类型',
-            'included': '套餐内含',
-            'in addition': '额外订购',
-            'Unassigned': '未分配',
-            'Here you get an overview of your currently registered domains. Here you can make settings for your domains and order further domains.':
-                '您可以在这里查看当前已注册的域名、修改域名设置，以及订购更多域名。',
-            'You have not ordered any domains.': '您尚未订购任何域名。',
-            'Order Domain': '订购域名',
-        },
-        rechnungen: {
-            'Future invoice items': '待出账项目',
-            'Invoice number': '账单编号',
-            'Invoice Number': '账单编号',
-            'Period from': '起始日期',
-            'Period until': '结束日期',
-            'Here you get an Overview of your Invoices and can view them in detail.': '您可以在这里查看账单概况和详细信息。',
-            'Status': '状态',
-            'Date': '日期',
-            'Amount': '金额',
-            'paid': '已支付',
-            'Show Invoice Details': '查看账单详情',
-            'Download PDF for invoice': '下载账单 PDF',
-        },
-        abuse: {
-            'Here you will find your Abuse Notices.': '您可以在这里查看滥用通知。',
-            'You currently have no outstanding abuse notices.': '您目前没有待处理的滥用通知。',
-        },
-        partnerprogramm: {
-            'Affiliate program': '推广联盟',
-            'Terms of contract': '合同条款',
-            'Contractual conditions for participation in the partner program of netcup GmbH': '参与 netcup GmbH 推广联盟的合同条款',
-            "Registration and participation in the affiliate program is free of charge. If you accept the rules and explanations mentioned here, check the box to accept these contractual terms and then click 'Sign up'. If you wish to cancel the registration, simply select another area in the menu on the left.":
-                '注册及参与推广联盟均免费。如果您接受此处列出的规则和说明，请勾选复选框以接受合同条款，然后点击注册按钮。如果您不想注册，可直接选择左侧菜单中的其他栏目。',
-            'Every customer of netcup GmbH and also external affiliates can participate in this affiliate program. The latter must be able to pay VAT.':
-                'netcup GmbH 的所有客户及外部推广合作伙伴均可参与此推广联盟。外部推广合作伙伴须具备缴纳增值税的能力。',
-            'The partner program can be used to recruit new customers for netcup GmbH. The partner program enables the recruiter of a new customer to automatically receive a 10% share of the revenue that the recruited customer brings to netcup GmbH. These revenues represent a commission that the referrer benefits from as a credit on his own invoices.':
-                '您可以通过推广联盟为 netcup GmbH 推荐新客户。推荐人可自动获得被推荐客户为 netcup GmbH 带来收入的 10% 作为佣金，用于抵扣推荐人自己的账单。',
-            'The recruited customers are assigned to the advertiser via a link in the form https://www.netcup.com/en?ref=IHREKUNDENNUMMER or vouchers.':
-                '被推荐客户通过 https://www.netcup.com/en?ref=IHREKUNDENNUMMER 格式的链接或优惠券归属至推荐人（IHREKUNDENNUMMER 代表您的客户编号）。',
-            'The advertiser can recruit customers via vouchers. For this purpose, the advertiser can create codes in the partner program, which the prospective customer can redeem with his first order. These codes are unique, so that the new customer can be assigned to his advertiser in the affiliate program.':
-                '推荐人也可以通过优惠券吸引客户。您可以在推广联盟中创建优惠码，供潜在客户在首次下单时使用。每个优惠码都是唯一的，以便将新客户归属至相应推荐人。',
-            'The allocation of the commission takes place automatically as soon as the recruited customer has paid his invoice.':
-                '被推荐客户支付账单后，系统会自动分配相应佣金。',
-            'The advertiser can view all the final amounts of the invoices of his recruited customers online and individually determine the timing of the settlement of his commissions.':
-                '推荐人可以在线查看被推荐客户各笔账单的最终金额，并自行决定佣金结算时间。',
-            "If the commission received by the Referrer is higher than the final amount of the Referrer's invoice, the difference can only be distributed to the Referrer if the latter is registered as a company with netcup GmbH. In the case of an end consumer, the excess commission will be forfeited in this case.":
-                '如果推荐人获得的佣金高于其账单最终金额，仅当推荐人在 netcup GmbH 登记为企业时，超出部分才可支付给推荐人。如果推荐人为个人消费者，超出部分的佣金将作废。',
-            'The Referrer will participate in the revenues of the Referred Customer as long as he and the Referred Customer are customers of netcup GmbH.':
-                '只要推荐人和被推荐客户均仍是 netcup GmbH 的客户，推荐人就可以持续获得被推荐客户带来收入的相应分成。',
-            'I accept the terms of the contract': '我接受合同条款',
-            // 此页面的 Sign in 实际用于注册推广联盟，不是登录账号。
-            'Sign in': '注册加入',
-            'You must agree to the terms of the contract by confirming the checkbox.': '请勾选复选框以同意合同条款。',
-            'ok': '确定',
-        },
-        daten_aendern: {
-            'Payment provider': '支付服务商',
-            'Order processing': '数据处理委托',
-            'Name': '姓名',
-            'How to change ownership': '如何变更所有权',
-            'Street and house number': '街道及门牌号',
-            'Postcode, Town / City': '邮政编码、城镇 / 城市',
-            'Country': '国家 / 地区',
-            'Contract Partner Mail address': '合同联系邮箱',
-            'E-mail address for communication with our support relating all contractual topics, accounting department, confidential data, settings and password requests. Confidential details regarding your contract and your products are only communicated to this e-mail address. The specified e-mail address is also registered as owner and admin-c data for your domain registration.':
-                '此邮箱用于与支持团队沟通合同、账务、机密资料、设置及密码请求等事宜。有关您的合同和产品的机密信息仅发送至此邮箱。该邮箱也会用于域名注册中的持有人及管理联系人（admin-c）资料。',
-            'E-mail address invoices': '账单邮箱',
-            'E-mail address for different invoicing': '用于单独接收账单的电子邮箱',
-            'Invoice reference': '账单参考信息',
-            'Invoice reference is displayed in the invoice and can be used for internal allocation in companies, for example.':
-                '账单参考信息会显示在账单上，例如可用于企业内部的费用归属。',
-            'Telephone': '电话',
-            'Please include the country code. Example: +44123456789': '请包含国际区号，例如：+44123456789',
-            'Fax': '传真',
-            'Interface language': '界面语言',
-            'Deutsch': '德语',
-            'English (US)': '英语（美国）',
-            '* Required fields': '* 必填项',
-            'Edit data': '修改资料',
-            'Change Password': '修改密码',
-            'Current Password': '当前密码',
-            'Your new Password': '新密码',
-            'Confirm your new Password': '确认新密码',
-            'Two-factor authentication (2FA)': '双重身份验证（2FA）',
-            'Two-factor Authentication (2FA) is enabled.': '双重身份验证（2FA）已启用。',
-            'Disable Two-factor Authentication': '停用双重身份验证',
-        },
+        // 产品 produkte.php
+        'Change of ownership': '所有权转移',
+        'Category': '类别',
+        'All Categories': '所有类别',
+        'Web hosting': '网站托管',
+        'Reseller Web Hosting': '分销网站托管',
+        'managed private server': '托管私有服务器',
+        'managed Cloud Cluster': '托管云集群',
+        'Server': '服务器',
+        'Software': '软件',
+        'Network': '网络',
+        'Service Level': '服务等级',
+        'Reseller Level': '分销商等级',
+        'GPU Server': 'GPU 服务器',
+        'Storage Server': '存储服务器',
+        'Here you will find an overview of your currently booked products.': '您可以在这里查看当前已订购的产品。',
+        'You have not ordered any products in this category.': '您尚未订购此类别的产品。',
+        // 域名 domains.php
+        'External domains': '外部域名',
+        'Domain': '域名',
+        'Unassigned': '未分配',
+        'Here you get an overview of your currently registered domains. Here you can make settings for your domains and order further domains.':
+            '您可以在这里查看当前已注册的域名、修改域名设置，以及订购更多域名。',
+        'You have not ordered any domains.': '您尚未订购任何域名。',
+        'Order Domain': '订购域名',
+        // 账单 rechnungen.php
+        'Future invoice items': '待出账项目',
+        'Invoice number': '账单编号',
+        'Invoice Number': '账单编号',
+        'Period from': '起始日期',
+        'Period until': '结束日期',
+        'Here you get an Overview of your Invoices and can view them in detail.': '您可以在这里查看账单概况和详细信息。',
+        'Status': '状态',
+        'Date': '日期',
+        'Amount': '金额',
+        'paid': '已支付',
+        'Show Invoice Details': '查看账单详情',
+        'Download PDF for invoice': '下载账单 PDF',
+        // 滥用通知 abuse.php
+        'Here you will find your Abuse Notices.': '您可以在这里查看滥用通知。',
+        'You currently have no outstanding abuse notices.': '您目前没有待处理的滥用通知。',
+        // 推广联盟 partnerprogramm.php
+        'Affiliate program': '推广联盟',
+        'Terms of contract': '合同条款',
+        'Contractual conditions for participation in the partner program of netcup GmbH': '参与 netcup GmbH 推广联盟的合同条款',
+        "Registration and participation in the affiliate program is free of charge. If you accept the rules and explanations mentioned here, check the box to accept these contractual terms and then click 'Sign up'. If you wish to cancel the registration, simply select another area in the menu on the left.":
+            '注册及参与推广联盟均免费。如果您接受此处列出的规则和说明，请勾选复选框以接受合同条款，然后点击注册按钮。如果您不想注册，可直接选择左侧菜单中的其他栏目。',
+        'Every customer of netcup GmbH and also external affiliates can participate in this affiliate program. The latter must be able to pay VAT.':
+            'netcup GmbH 的所有客户及外部推广合作伙伴均可参与此推广联盟。外部推广合作伙伴须具备缴纳增值税的能力。',
+        'The partner program can be used to recruit new customers for netcup GmbH. The partner program enables the recruiter of a new customer to automatically receive a 10% share of the revenue that the recruited customer brings to netcup GmbH. These revenues represent a commission that the referrer benefits from as a credit on his own invoices.':
+            '您可以通过推广联盟为 netcup GmbH 推荐新客户。推荐人可自动获得被推荐客户为 netcup GmbH 带来收入的 10% 作为佣金，用于抵扣推荐人自己的账单。',
+        'The recruited customers are assigned to the advertiser via a link in the form https://www.netcup.com/en?ref=IHREKUNDENNUMMER or vouchers.':
+            '被推荐客户通过 https://www.netcup.com/en?ref=IHREKUNDENNUMMER 格式的链接或优惠券归属至推荐人（IHREKUNDENNUMMER 代表您的客户编号）。',
+        'The advertiser can recruit customers via vouchers. For this purpose, the advertiser can create codes in the partner program, which the prospective customer can redeem with his first order. These codes are unique, so that the new customer can be assigned to his advertiser in the affiliate program.':
+            '推荐人也可以通过优惠券吸引客户。您可以在推广联盟中创建优惠码，供潜在客户在首次下单时使用。每个优惠码都是唯一的，以便将新客户归属至相应推荐人。',
+        'The allocation of the commission takes place automatically as soon as the recruited customer has paid his invoice.':
+            '被推荐客户支付账单后，系统会自动分配相应佣金。',
+        'The advertiser can view all the final amounts of the invoices of his recruited customers online and individually determine the timing of the settlement of his commissions.':
+            '推荐人可以在线查看被推荐客户各笔账单的最终金额，并自行决定佣金结算时间。',
+        "If the commission received by the Referrer is higher than the final amount of the Referrer's invoice, the difference can only be distributed to the Referrer if the latter is registered as a company with netcup GmbH. In the case of an end consumer, the excess commission will be forfeited in this case.":
+            '如果推荐人获得的佣金高于其账单最终金额，仅当推荐人在 netcup GmbH 登记为企业时，超出部分才可支付给推荐人。如果推荐人为个人消费者，超出部分的佣金将作废。',
+        'The Referrer will participate in the revenues of the Referred Customer as long as he and the Referred Customer are customers of netcup GmbH.':
+            '只要推荐人和被推荐客户均仍是 netcup GmbH 的客户，推荐人就可以持续获得被推荐客户带来收入的相应分成。',
+        'I accept the terms of the contract': '我接受合同条款',
+        'You must agree to the terms of the contract by confirming the checkbox.': '请勾选复选框以同意合同条款。',
+        // 基本资料 daten_aendern.php
+        'Payment provider': '支付服务商',
+        'Order processing': '数据处理委托',
+        'How to change ownership': '如何变更所有权',
+        'Street and house number': '街道及门牌号',
+        'Postcode, Town / City': '邮政编码、城镇 / 城市',
+        'Country': '国家 / 地区',
+        'Contract Partner Mail address': '合同联系邮箱',
+        'E-mail address for communication with our support relating all contractual topics, accounting department, confidential data, settings and password requests. Confidential details regarding your contract and your products are only communicated to this e-mail address. The specified e-mail address is also registered as owner and admin-c data for your domain registration.':
+            '此邮箱用于与支持团队沟通合同、账务、机密资料、设置及密码请求等事宜。有关您的合同和产品的机密信息仅发送至此邮箱。该邮箱也会用于域名注册中的持有人及管理联系人（admin-c）资料。',
+        'E-mail address invoices': '账单邮箱',
+        'E-mail address for different invoicing': '用于单独接收账单的电子邮箱',
+        'Invoice reference': '账单参考信息',
+        'Invoice reference is displayed in the invoice and can be used for internal allocation in companies, for example.':
+            '账单参考信息会显示在账单上，例如可用于企业内部的费用归属。',
+        'Telephone': '电话',
+        'Please include the country code. Example: +44123456789': '请包含国际区号，例如：+44123456789',
+        'Fax': '传真',
+        'Interface language': '界面语言',
+        'Deutsch': '德语',
+        'English (US)': '英语（美国）',
+        '* Required fields': '* 必填项',
+        'Edit data': '修改资料',
+        'Change Password': '修改密码',
+        'Current Password': '当前密码',
+        'Your new Password': '新密码',
+        'Confirm your new Password': '确认新密码',
+        'Two-factor authentication (2FA)': '双重身份验证（2FA）',
+        'Two-factor Authentication (2FA) is enabled.': '双重身份验证（2FA）已启用。',
+        'Disable Two-factor Authentication': '停用双重身份验证',
     };
     const pageName = /^\/(?:run\/)?([a-z_]+)\.php$/.exec(location.pathname)?.[1];
-    const pageDictionary = pageName === 'start' ? overview : pageTerms[pageName]
-        ? new Map([...common, ...Object.entries(listTerms), ...Object.entries(pageTerms[pageName])]) : null;
-    const commonScope = '#navbarbase, #sidebar, #footer';
-    const contentScope = '#sitecontents, #modalTermination, #modalRevokeTermination, #modal_hostingOwnerchange_incoming, #modal_hostingOwnerchange_outgoing, #modal_order, #modal_checkAgreement';
-    const activeScope = `${commonScope}${pageDictionary ? `, ${contentScope}` : ''}`;
-    // 没有显式 value 的 option 以文字作为提交值，必须保留原文。
-    const skipped = 'script, style, noscript, textarea, option:not([value]), pre, code, [contenteditable]:not([contenteditable="false"]), .notranslate, [translate="no"]';
-    const { normalize } = siteKit;
 
-    function dictionaryFor(element) {
-        if (element.closest(commonScope)) return common;
-        if (pageDictionary && element.closest(contentScope)) return pageDictionary;
-        return null;
-    }
-
-    function replaceText(node) {
-        const parent = node.parentElement;
-        if (!parent || parent.closest(skipped)) return;
-        const dictionary = dictionaryFor(parent);
-        if (!dictionary) return;
-        // 表格里的客户数据不翻译；仅允许账单状态标签匹配词库。
-        if (parent.closest('tbody') && !(pageName === 'rechnungen' && parent.matches('span.text-success, span.text-warning, span.text-danger'))) return;
-        const text = normalize(node.data);
-        let translated = dictionary.get(text);
-        if (!translated && pageName === 'rechnungen' && parent.matches('.panel-body')) {
-            const match = /^Your individual billing date is the (\d{1,2}) of the month\.$/.exec(text);
-            if (match) translated = `您的账单日为每月 ${match[1]} 日。`;
-        }
-        if (!translated && pageName === 'daten_aendern') {
-            const country = /^(.*?)\s*\(This can only be changed by our Support\.\)$/.exec(text);
-            if (country && parent.matches('label')) translated = `${country[1]}（仅可由我们的支持团队修改。）`;
-            const vat = /^Your VAT rate is: ([\d.,]+)%\.$/.exec(text);
-            if (vat && parent.matches('small')) translated = `您的增值税税率为：${vat[1]}%。`;
-        }
-        // 只在卡片标题匹配欢迎语，保留姓名，不匹配用户正文。
-        if (!translated && dictionary === overview && parent.matches('.panel-heading') && text.startsWith('Welcome ')) {
-            translated = `欢迎您，${text.slice('Welcome '.length)}`;
-        }
-        if (translated && translated !== text) siteKit.replaceText(node, translated);
-    }
-
-    function translate(root) {
-        if (root.nodeType === Node.TEXT_NODE) {
-            replaceText(root);
-            return;
-        }
-        if (root.nodeType !== Node.ELEMENT_NODE || root.closest(skipped)) return;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) replaceText(walker.currentNode);
-
-        for (const element of [root, ...root.querySelectorAll('[title]')]) {
-            if (element.closest(skipped)) continue;
-            const translated = dictionaryFor(element)?.get(normalize(element.getAttribute('title') || ''));
-            if (translated) translationState.attribute(element, 'title', translated);
-        }
-
-        // 有 name 的按钮 value 可能参与表单提交，不能为了翻译改变业务参数。
-        const buttons = [...root.querySelectorAll('input[type="submit"]:not([name]), input[type="button"]:not([name])')];
-        if (root.matches('input[type="submit"]:not([name]), input[type="button"]:not([name])')) buttons.push(root);
-        for (const button of buttons) {
-            if (button.closest(skipped)) continue;
-            const translated = dictionaryFor(button)?.get(normalize(button.value));
-            if (translated) translationState.attribute(button, 'value', translated);
-        }
-    }
-
-    // 只处理站点自身的区域，不扫描其他扩展注入的界面。
-    for (const root of document.querySelectorAll(activeScope)) translate(root);
-
-    siteKit.observe(activeScope, translate, ['value', 'title']);
+    siteKit.start({
+        scope: '#navbarbase, #sidebar, #footer, #sitecontents, #modalTermination, #modalRevokeTermination, #modal_hostingOwnerchange_incoming, #modal_hostingOwnerchange_outgoing, #modal_order, #modal_checkAgreement',
+        // 表格里是客户数据，只允许状态标签匹配词库。
+        data: [{ within: 'tbody', except: 'span.text-success, span.text-warning, span.text-danger' }],
+        attributes: ['title'],
+        terms,
+        scoped: [
+            // 一句话被链接拆成几段，译文只在这句话里成立。
+            { page: pageName === 'start', terms: {
+                'your experience': '您的使用体验',
+                'with us': '，发布平台为',
+                'on Trustpilot': 'Trustpilot',
+            } },
+            // 招聘广告属于网站内容，网站更新后会失效，失效时可整段删除。
+            { page: pageName === 'start', terms: {
+                'job opportunities': '招聘信息',
+                'WANTED: COLLEAGUES WANTED!': '诚聘新同事！',
+                'We are looking for you as': '我们正在招聘：',
+                'Senior Linux System Administrator - Infrastructure (m/w/d)': '高级 Linux 系统管理员 — 基础设施（不限性别）',
+                'in Vienna, Graz, Klagenfurt, Karlsruhe, Nuremberg, Remote.': '，工作地点：维也纳、格拉茨、克拉根福、卡尔斯鲁厄、纽伦堡，或远程办公。',
+                'Check job now >': '查看职位 >',
+                "You're a Linux expert? Excited about working with cutting-edge hardware? Interested in managing large-scale server environments across multiple continents and further developing complex infrastructures? Perfect!":
+                    '您精通 Linux，热衷于使用前沿硬件，希望管理横跨多个大洲的大规模服务器环境并持续完善复杂的基础设施？这份工作正适合您！',
+                "You can work fully remotely in this role or come to the office at any of our listed locations as often as you like. Sounds good? Then we'd love to hear from you!":
+                    '该职位支持完全远程办公，您也可以按自己的意愿前往上述任一办公地点。感兴趣的话，欢迎联系我们！',
+                'CHECK OPEN VACANCIES >': '查看所有在招职位 >',
+                "+++ BE YOURSELF - BECAUSE THAT'S HOW WE WANT YOU TO BE +++": '+++ 做真实的自己，我们期待这样的您 +++',
+            } },
+            { page: pageName === 'produkte', terms: {
+                'Individual': '定制产品',
+            } },
+            { page: pageName === 'domains', terms: {
+                'Type': '类型',
+                'included': '套餐内含',
+                'in addition': '额外订购',
+            } },
+            { page: pageName === 'partnerprogramm', terms: {
+                // 此页面的 Sign in 实际用于注册推广联盟，不是登录账号。
+                'Sign in': '注册加入',
+                'ok': '确定',
+            } },
+            { page: pageName === 'daten_aendern', terms: {
+                'Name': '姓名',
+            } },
+        ],
+        // 只替换固定部分，姓名、日期和税率原样保留，不写入词库。
+        patterns: [
+            { page: pageName === 'start', within: '.panel-heading', match: /^Welcome (.+)$/, replace: m => `欢迎您，${m[1]}` },
+            { within: '.panel-body', match: /^Your individual billing date is the (\d{1,2}) of the month\.$/, replace: m => `您的账单日为每月 ${m[1]} 日。` },
+            { within: 'label', match: /^(.*?)\s*\(This can only be changed by our Support\.\)$/, replace: m => `${m[1]}（仅可由我们的支持团队修改。）` },
+            { within: 'small', match: /^Your VAT rate is: ([\d.,]+)%\.$/, replace: m => `您的增值税税率为：${m[1]}%。` },
+        ],
+    });
 })();
 
 // GreenCloud
 (() => {
     'use strict';
     if (location.origin !== 'https://greencloudvps.com' || !location.pathname.startsWith('/billing/')) return;
-    const terms = new Map(Object.entries({
+    // 全站词库：在翻译范围内的任何页面都生效。只在个别页面成立的译法放到下面的 scoped。
+    const terms = {
         'Toggle navigation': '展开 / 收起导航',
         'Docs': '文档',
         'Login': '登录',
@@ -441,7 +471,6 @@ const siteKit = (() => {
         'Please enter the characters you see in the image below into the text box provided. This is required to prevent automated submissions.':
             '请在文本框中输入下方图片中的字符，以防止自动化提交。',
         'Your Info': '您的资料',
-        'Update': '更新资料',
         'Quotes': '报价单',
         'Invoices': '账单',
         'Enter a question here to search our knowledgebase for answers...': '在此输入问题，搜索知识库中的答案……',
@@ -490,8 +519,6 @@ const siteKit = (() => {
         'Manage Product': '管理产品',
         'Previous': '上一页',
         'Next': '下一页',
-        'Show': '每页显示',
-        'entries': '条',
         'All': '全部',
         'Actions': '操作',
         'Place a New Order': '提交新订单',
@@ -572,16 +599,6 @@ const siteKit = (() => {
         'Articles related to your KVM VPS': 'KVM VPS 相关文章',
         'Pre-sales Questions & Answers': '售前问答',
         'Most Popular Articles': '热门文章',
-        'How to Install Windows Updates on a Windows 2012, 2008 R2 and 2003 Server': '如何在 Windows Server 2012、2008 R2 和 2003 上安装更新',
-        'Windows updates are commonly scheduled in our environment on a staggered basis. However, should...': '我们通常会分批安排 Windows 更新。不过，如果……',
-        'How do I upgrade or downgrade my service?': '如何升级或降级我的服务？',
-        'I. If you would like to upgrade your service, we have a convenient process to do just that....': 'I. 如果您希望升级服务，我们提供了便捷的操作流程……',
-        'Red Hat / CentOS IPv6 Network Configuration': 'Red Hat / CentOS IPv6 网络配置',
-        'Firstly, log in to your SolusVM Control Panel, choose your VPS and navigate to the Network...': '首先登录 SolusVM 控制面板，选择 VPS，然后进入网络设置……',
-        'How to enable .NET Framework 3.5 on Windows Server 2008/2012': '如何在 Windows Server 2008/2012 上启用 .NET Framework 3.5',
-        'I. Windows Server 2008:The .NET Framework 3.5 SP1 (also referred to as .NET Framework 3.5.1) is a...': 'I. Windows Server 2008：.NET Framework 3.5 SP1（也称为 .NET Framework 3.5.1）是……',
-        'How to Extend the Hard drive after upgrading VPS': '升级 VPS 后如何扩展硬盘',
-        '1. For KVM VPS.First log in to your SolusVM Control Panel, mount the Gparted iso and Choose the...': '1. 对于 KVM VPS，首先登录 SolusVM 控制面板，挂载 Gparted ISO，并选择……',
         'Product Addons': '产品附加组件',
         'Renew Domains': '续费域名',
         '- Choose Another Category -': '- 选择其他类别 -',
@@ -718,112 +735,64 @@ const siteKit = (() => {
         'Date Sent': '发送日期',
         'Message Subject': '邮件主题',
         'View Message': '查看邮件',
-    }));
-    const commonScope = '#header, #main-menu, #sub-menu, .content-overlay > h1, #footer';
-    // WHMCS 的 clientarea.php 使用 action 区分子页面；未提供的子页只处理公共导航。
+    };
     const path = location.pathname.replace(/\/$/, '');
-    const params = new URLSearchParams(location.search);
-    const action = params.get('action');
-    const home = path === '/billing/clientarea.php' && !action;
-    const login = /^\/billing\/(?:login|dologin\.php)$/.test(path);
-    const lists = path === '/billing/clientarea.php' && ['services', 'invoices', 'quotes', 'details', 'security', 'emails'].includes(action);
-    const addons = path === '/billing/cart.php' && (params.get('gid') === 'addons' || Boolean(document.querySelector('#Secondary_Sidebar-Categories-Addons.active')));
-    const ticketDepartments = path === '/billing/submitticket.php' && !params.has('step') && !params.has('deptid');
-    const supported = home || login || lists || addons || ticketDepartments || [
-        '/billing/account/paymentmethods', '/billing/account/contacts', '/billing/account/users', '/billing/affiliates.php', '/billing/announcements',
-        '/billing/download', '/billing/knowledgebase', '/billing/serverstatus.php',
-        '/billing/service-renewals', '/billing/store/13th-birthday-sale', '/billing/supporttickets.php',
-    ].includes(path);
-    const homeScope = '.header-lined, .panel-heading, .panel-footer, .tiles .title, .home-kb-search, #servicesPanel .div-service-status, #servicesPanel .div-service-buttons, #servicesPanel .btn-view-more, #ticketsPanel .label, #ticketsPanel small, #Secondary_Sidebar-Client_Contacts-No_Contacts';
-    const scope = `${commonScope}${home ? `, ${homeScope}` : ''}${login ? ', .logincontainer' : ''}${supported ? ', #main-body, #modalAjax, #modalGeneratePassword, #fullpage-overlay, #recommendationsModal' : ''}`;
-    const skipped = 'script, style, noscript, textarea, option:not([value]), select[name="productid"], select[name="country"], select[name="state"], .country-list, .selected-dial-code, .selected-flag, pre, code, #languageChooserContent, .div-service-name, [menuitemname="Client Details"] .panel-body, .ticket-number, .ticket-subject, .recent-ticket .truncate, .recent-ticket .pull-right, .service-renewal h3, .service-renewal h4, .product-desc, .feature-value, .summary-totals .float-right, .price, .amt, .stat, .badge, [contenteditable]:not([contenteditable="false"]), .notranslate, [translate="no"]';
-    const { normalize } = siteKit;
-    function eligible(el) {
-        if (el.closest(skipped) || !el.closest(scope)) return false;
-        if (el.closest('.product header') && !el.closest('.qty')) return false;
-        if (el.closest('select[name="contactid"], select[name="billingcid"]') && !['Add New Contact', 'Use Default Contact (Details Above)'].includes(normalize(el.textContent))) return false;
-        // 正文数据和主题不做词库匹配；只处理已识别的状态、操作按钮及空表提示。
-        if (el.closest('tbody td') && !el.closest('.btn, button, .label, .status, .textgreen, .textgrey, .dataTables_empty')) return false;
-        if (el.closest('#ticketsPanel .list-group-item') && !el.closest('.label, small')) return false;
-        return true;
-    }
+    // WHMCS 的 clientarea.php 用 action 区分子页面，不带 action 的才是首页。
+    const home = path === '/billing/clientarea.php' && !new URLSearchParams(location.search).get('action');
+    const fixedContacts = ['Add New Contact', 'Use Default Contact (Details Above)'];
 
-    function translateText(node) {
-        const parent = node.parentElement;
-        if (!parent || !eligible(parent)) return;
-        const original = normalize(node.data);
-        let translated = terms.get(original);
-        if (!translated && path === '/billing/account/users' && parent.matches('p')) {
-            const match = /^([\d,]+) Users? Found$/.exec(original);
-            if (match) translated = `找到 ${match[1]} 位用户`;
-        }
-        if (!translated && parent.matches('.dataTables_info')) {
-            const match = /^Showing ([\d,]+) to ([\d,]+) of ([\d,]+) entries(?: \(filtered from ([\d,]+) total entries\))?$/.exec(original);
-            if (match) translated = `显示第 ${match[1]} 至 ${match[2]} 条，共 ${match[3]} 条${match[4] ? `（从 ${match[4]} 条记录中筛选）` : ''}`;
-        }
-        if (!translated && parent.matches('.panel-title')) {
-            const match = /^(\d+) Invoices? Due$/.exec(original);
-            if (match) translated = `${match[1]} 张待付账单`;
-        }
-        if (!translated && parent.matches('.qty')) {
-            const match = /^(\d+) Available$/.exec(original);
-            if (match) translated = `剩余 ${match[1]} 件`;
-        }
-        if (!translated && parent.matches('.service-renewal > p') && original.startsWith('Next Due Date: ')) {
-            translated = `下次到期日：${original.slice('Next Due Date: '.length)}`;
-        }
-        if (!translated && parent.closest('.kbcategories, .sidebar, .sidebar-collapsed')) {
-            const match = /^(Account\/Billing|Pre-Sales) (\(\d+\))$/.exec(original);
-            if (match) translated = `${terms.get(match[1])} ${match[2]}`;
-        }
-        // 只替换固定前缀，姓名和时间均原样保留，不写入词库。
-        if (!translated && parent.matches('#Secondary_Navbar-Account > a')) {
-            const match = /^Hello,\s*(.+)!$/.exec(original);
-            if (match) translated = `您好，${match[1]}！`;
-        }
-        if (!translated && home && parent.matches('.header-lined h1')) {
-            const match = /^Welcome Back,\s*(.+)$/.exec(original);
-            if (match) translated = `欢迎回来，${match[1]}`;
-        }
-        if (!translated && parent.matches('#ticketsPanel small') && original.startsWith('Last Updated: ')) {
-            translated = `最后更新：${original.slice('Last Updated: '.length)}`;
-        }
-        if (!translated && parent.matches('#footer .footer-copy')) {
-            const match = /^Copyright © (\d{4}) GreenCloud\. All Rights Reserved\.$/.exec(original);
-            if (match) translated = `版权所有 © ${match[1]} GreenCloud。保留所有权利。`;
-        }
-        if (translated && translated !== original) siteKit.replaceText(node, translated);
-    }
-    function translate(root) {
-        if (root.nodeType === Node.TEXT_NODE) { translateText(root); return; }
-        if (root.nodeType !== Node.ELEMENT_NODE || root.closest(skipped)) return;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) translateText(walker.currentNode);
-        for (const el of [root, ...root.querySelectorAll('[title], [placeholder], [aria-label], input[type="submit"], input[type="button"]:not([name]), input[type="reset"]:not([name])')]) {
-            if (!eligible(el)) continue;
-            for (const attr of ['title', 'placeholder', 'aria-label']) {
-                const original = normalize(el.getAttribute(attr) || '');
-                let translated = terms.get(original);
-                if (!translated && attr === 'aria-label' && el.matches('th')) {
-                    const match = /^(.*): activate to sort column (ascending|descending)$/.exec(original);
-                    if (match) translated = `${terms.get(match[1]) || match[1]}${match[1] ? '：' : ''}点击以${match[2] === 'ascending' ? '升序' : '降序'}排列`;
-                }
-                if (translated) translationState.attribute(el, attr, translated);
-            }
-            if (el.matches('input[type="submit"]:not([name]), input[type="button"]:not([name]), input[type="reset"]:not([name])')) {
-                const translated = terms.get(normalize(el.value));
-                if (translated) translationState.attribute(el, 'value', translated);
-            } else if (el.matches('input[type="submit"][name]')) {
-                // 具名提交按钮的 value 会参与提交，只增加中文提示，不改变业务值。
-                const translated = terms.get(normalize(el.value));
-                if (translated) {
-                    if (!el.hasAttribute('title')) translationState.attribute(el, 'title', translated);
-                    if (!el.hasAttribute('aria-label')) translationState.attribute(el, 'aria-label', translated);
-                }
-            }
-        }
-    }
-    for (const root of document.querySelectorAll(scope)) translate(root);
-    siteKit.observe(scope, translate, ['title', 'placeholder', 'aria-label', 'value']);
+    siteKit.start({
+        scope: '#header, #main-menu, #sub-menu, .content-overlay > h1, #footer, #main-body, #modalAjax, #modalGeneratePassword, #fullpage-overlay, #recommendationsModal',
+        // 产品名、配置、金额、编号、工单主题等数据区域。
+        skipped: 'select[name="productid"], select[name="country"], select[name="state"], .country-list, .selected-dial-code, .selected-flag, #languageChooserContent, .div-service-name, [menuitemname="Client Details"] .panel-body, .ticket-number, .ticket-subject, .recent-ticket .truncate, .recent-ticket .pull-right, .service-renewal h3, .service-renewal h4, .product-desc, .feature-value, .summary-totals .float-right, .price, .amt, .stat, .badge',
+        data: [
+            // 表格正文是客户数据，只处理状态、操作按钮及空表提示。
+            { within: 'tbody td', except: '.btn, button, .label, .status, .textgreen, .textgrey, .dataTables_empty' },
+            { within: '#ticketsPanel .list-group-item', except: '.label, small' },
+            { within: '.product header', except: '.qty' },
+        ],
+        // 联系人下拉框里是联系人姓名，只有两个固定选项可以翻译。
+        eligible: element => !element.closest('select[name="contactid"], select[name="billingcid"]') || fixedContacts.includes(siteKit.normalize(element.textContent)),
+        namedSubmitHints: true,
+        terms,
+        scoped: [
+            { page: home, terms: {
+                'Update': '更新资料',
+            } },
+            { within: '.dataTables_length', terms: {
+                'Show': '每页显示',
+                'entries': '条',
+            } },
+            // 知识库热门文章属于网站内容，网站更新后会失效，失效时可整段删除。
+            { page: path === '/billing/knowledgebase', terms: {
+                'How to Install Windows Updates on a Windows 2012, 2008 R2 and 2003 Server': '如何在 Windows Server 2012、2008 R2 和 2003 上安装更新',
+                'Windows updates are commonly scheduled in our environment on a staggered basis. However, should...': '我们通常会分批安排 Windows 更新。不过，如果……',
+                'How do I upgrade or downgrade my service?': '如何升级或降级我的服务？',
+                'I. If you would like to upgrade your service, we have a convenient process to do just that....': 'I. 如果您希望升级服务，我们提供了便捷的操作流程……',
+                'Red Hat / CentOS IPv6 Network Configuration': 'Red Hat / CentOS IPv6 网络配置',
+                'Firstly, log in to your SolusVM Control Panel, choose your VPS and navigate to the Network...': '首先登录 SolusVM 控制面板，选择 VPS，然后进入网络设置……',
+                'How to enable .NET Framework 3.5 on Windows Server 2008/2012': '如何在 Windows Server 2008/2012 上启用 .NET Framework 3.5',
+                'I. Windows Server 2008:The .NET Framework 3.5 SP1 (also referred to as .NET Framework 3.5.1) is a...': 'I. Windows Server 2008：.NET Framework 3.5 SP1（也称为 .NET Framework 3.5.1）是……',
+                'How to Extend the Hard drive after upgrading VPS': '升级 VPS 后如何扩展硬盘',
+                '1. For KVM VPS.First log in to your SolusVM Control Panel, mount the Gparted iso and Choose the...': '1. 对于 KVM VPS，首先登录 SolusVM 控制面板，挂载 Gparted ISO，并选择……',
+            } },
+        ],
+        // 只替换固定部分，姓名、数量和时间原样保留，不写入词库。
+        patterns: [
+            { page: path === '/billing/account/users', within: 'p', match: /^([\d,]+) Users? Found$/, replace: m => `找到 ${m[1]} 位用户` },
+            { within: '.dataTables_info', match: /^Showing ([\d,]+) to ([\d,]+) of ([\d,]+) entries(?: \(filtered from ([\d,]+) total entries\))?$/,
+                replace: m => `显示第 ${m[1]} 至 ${m[2]} 条，共 ${m[3]} 条${m[4] ? `（从 ${m[4]} 条记录中筛选）` : ''}` },
+            { within: '.panel-title', match: /^(\d+) Invoices? Due$/, replace: m => `${m[1]} 张待付账单` },
+            { within: '.qty', match: /^(\d+) Available$/, replace: m => `剩余 ${m[1]} 件` },
+            { within: '.service-renewal > p', match: /^Next Due Date: (.+)$/, replace: m => `下次到期日：${m[1]}` },
+            { within: '.kbcategories, .sidebar, .sidebar-collapsed', match: /^(Account\/Billing|Pre-Sales) (\(\d+\))$/, replace: (m, word) => `${word(m[1])} ${m[2]}` },
+            { within: '#Secondary_Navbar-Account > a', match: /^Hello,\s*(.+)!$/, replace: m => `您好，${m[1]}！` },
+            { page: home, within: '.header-lined h1', match: /^Welcome Back,\s*(.+)$/, replace: m => `欢迎回来，${m[1]}` },
+            { within: '#ticketsPanel small', match: /^Last Updated: (.+)$/, replace: m => `最后更新：${m[1]}` },
+            { within: '#footer .footer-copy', match: /^Copyright © (\d{4}) GreenCloud\. All Rights Reserved\.$/, replace: m => `版权所有 © ${m[1]} GreenCloud。保留所有权利。` },
+            { attribute: 'aria-label', within: 'th', match: /^(.*): activate to sort column (ascending|descending)$/,
+                replace: (m, word) => `${word(m[1]) || m[1]}${m[1] ? '：' : ''}点击以${m[2] === 'ascending' ? '升序' : '降序'}排列` },
+        ],
+    });
 })();
 })();

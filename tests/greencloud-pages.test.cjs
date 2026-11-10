@@ -99,11 +99,26 @@ test('绿云工单：主题、编号和相对时间不翻译，状态可翻译',
     dom.window.close();
 });
 
-test('未知购物车、工单表单和服务详情不套用列表正文规则', () => {
-    for (const route of ['cart.php?a=checkout', 'submitticket.php?step=2&deptid=1', 'clientarea.php?action=productdetails&id=123']) {
-        const dom = create('<section id="main-body"><p>Active</p></section>', route);
+test('未适配过的页面：词库里已有的固定文案直接翻译，数据区域仍然保留', async () => {
+    for (const route of ['cart.php?a=checkout', 'submitticket.php?step=2&deptid=1', 'clientarea.php?action=productdetails&id=123', 'store/some-new-sale']) {
+        const dom = create(`<section id="main-body"><p>Active</p><h2>Billing</h2><span class="price">Active</span>
+            <table><tbody><tr><td>Active</td><td><span class="label">Active</span></td></tr></tbody></table>
+            <textarea>Active</textarea><input name="note" value="Active" placeholder="Search"></section>`, route);
+        const d = dom.window.document;
         dom.window.eval(source);
-        assert.equal(dom.window.document.querySelector('p').textContent, 'Active');
+        assert.equal(d.querySelector('p').textContent, '使用中');
+        assert.equal(d.querySelector('h2').textContent, '账务');
+        assert.equal(d.querySelector('.price').textContent, 'Active');
+        assert.equal(d.querySelector('td').textContent, 'Active');
+        assert.equal(d.querySelector('.label').textContent, '使用中');
+        assert.equal(d.querySelector('textarea').value, 'Active');
+        assert.equal(d.querySelector('input').value, 'Active');
+        assert.equal(d.querySelector('input').placeholder, '搜索');
+        const added = d.createElement('button');
+        added.textContent = 'Save Changes';
+        d.querySelector('#main-body').append(added);
+        await tick(dom);
+        assert.equal(added.textContent, '保存更改');
         dom.window.close();
     }
 });

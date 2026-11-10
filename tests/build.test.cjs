@@ -38,14 +38,33 @@ test('新增站点只需源码和清单，无需改动构建器或已有站点',
         fs.writeFileSync(file, JSON.stringify(sites));
         fs.writeFileSync(path.join(folder, 'src/sites/example.js'), `(() => {
             if (location.origin !== 'https://console.example.invalid') return;
-            document.querySelector('nav').textContent = '设置';
+            siteKit.start({
+                scope: 'nav, main',
+                skipped: '.hostname',
+                data: [{ within: 'tbody td', except: '.badge' }],
+                terms: { 'Settings': '设置', 'Running': '运行中', 'Open': '打开' },
+                scoped: [{ within: '.tickets', terms: { 'Open': '待处理' } }],
+                patterns: [{ within: 'h1', match: /^Hello, (.+)$/, replace: m => '你好，' + m[1] }],
+            });
         })();`);
         const script = renderScripts(folder)['my_translate.user.js'];
         assert.match(script, /^\/\/ @match\s+https:\/\/console\.example\.invalid\/\*$/m);
         assert.match(script, /^\/\/ @match\s+https:\/\/www\.customercontrolpanel\.de\/\*$/m);
-        const dom = new JSDOM('<nav>Settings</nav>', { url: 'https://console.example.invalid/settings', runScripts: 'outside-only' });
+        const dom = new JSDOM(`<nav>Settings</nav><main><h1>Hello, Alice</h1><button title="Settings">Open</button>
+            <p class="hostname">Running</p><div class="tickets"><span>Open</span></div>
+            <table><tbody><tr><td>Running</td><td><span class="badge">Running</span></td></tr></tbody></table></main>
+            <aside>Settings</aside>`, { url: 'https://console.example.invalid/settings', runScripts: 'outside-only' });
         dom.window.eval(script);
-        assert.equal(dom.window.document.querySelector('nav').textContent, '设置');
+        const d = dom.window.document;
+        assert.equal(d.querySelector('nav').textContent, '设置');
+        assert.equal(d.querySelector('h1').textContent, '你好，Alice');
+        assert.equal(d.querySelector('button').textContent, '打开');
+        assert.equal(d.querySelector('button').title, '设置');
+        assert.equal(d.querySelector('.hostname').textContent, 'Running');
+        assert.equal(d.querySelector('.tickets span').textContent, '待处理');
+        assert.equal(d.querySelector('td').textContent, 'Running');
+        assert.equal(d.querySelector('.badge').textContent, '运行中');
+        assert.equal(d.querySelector('aside').textContent, 'Settings');
         dom.window.close();
     });
 });

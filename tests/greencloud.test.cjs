@@ -42,7 +42,7 @@ test('绿云：固定文案翻译，产品名、配置、域名、金额、时�
 });
 
 test('绿云登录：不读取或改变密码、验证码、令牌，不触发登录', async () => {
-    const dom = create(`<div class="logincontainer"><form action="dologin.php" method="post">
+    const dom = create(`<div id="main-body" class="logincontainer"><form action="dologin.php" method="post">
         <label>Email Address</label><input type="email" name="username" placeholder="Enter email" value="alice@example.invalid">
         <input type="password" name="password" placeholder="Password" value="ExampleSecret"><input name="code" value="1234">
         <input type="hidden" name="token" value="example-token"><input type="checkbox" name="rememberme" checked>
@@ -62,13 +62,22 @@ test('绿云登录：不读取或改变密码、验证码、令牌，不触发�
     dom.window.close();
 });
 
-test('绿云：带 action 的未知子页面不套用首页规则，语言选项不翻译', () => {
-    const dom = create('<section id="main-menu">Services</section><div class="panel-heading">Services</div><div id="languageChooserContent">English</div>', 'clientarea.php?action=productdetails');
-    dom.window.eval(source);
-    assert.equal(dom.window.document.querySelector('#main-menu').textContent, '服务');
-    assert.equal(dom.window.document.querySelector('.panel-heading').textContent, 'Services');
-    assert.equal(dom.window.document.querySelector('#languageChooserContent').textContent, 'English');
-    dom.window.close();
+test('绿云：首页专属规则不用于其他页面，范围外区域和语言选项不翻译', () => {
+    const html = `<section id="main-menu">Services</section><div class="panel-heading">Services</div><div id="languageChooserContent">English</div>
+        <section id="main-body"><div class="header-lined"><h1>Welcome Back, Alice</h1></div><a class="btn">Update</a></section>`;
+    for (const [route, heading, button] of [
+        ['clientarea.php', '欢迎回来，Alice', '更新资料'],
+        ['clientarea.php?action=productdetails', 'Welcome Back, Alice', 'Update'],
+    ]) {
+        const dom = create(html, route);
+        dom.window.eval(source);
+        assert.equal(dom.window.document.querySelector('#main-menu').textContent, '服务');
+        assert.equal(dom.window.document.querySelector('.panel-heading').textContent, 'Services');
+        assert.equal(dom.window.document.querySelector('#languageChooserContent').textContent, 'English');
+        assert.equal(dom.window.document.querySelector('h1').textContent, heading);
+        assert.equal(dom.window.document.querySelector('.btn').textContent, button);
+        dom.window.close();
+    }
 });
 
 for (const file of ['login', 'clientarea']) {

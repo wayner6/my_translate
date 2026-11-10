@@ -74,10 +74,17 @@ test('动态插入、修改文字及按钮；重复运行不会破坏页面', as
     dom.window.close();
 });
 
-test('未知页面只翻译公共导航，不碰未知正文', () => {
-    const dom = setup('<div id="sidebar">Products</div><div id="sitecontents">Overview</div>', 'unknown.php');
-    assert.equal(dom.window.document.querySelector('#sidebar').textContent, '产品');
-    assert.equal(dom.window.document.querySelector('#sitecontents').textContent, 'Overview');
+test('未适配过的页面：词库里已有的固定文案直接翻译，页面专属译法和表格数据不动', () => {
+    const dom = setup(`<div id="sidebar">Products</div><div id="sitecontents"><h1>Overview</h1><label>Status</label>
+        <button>Sign in</button><em>Name</em><table><tbody><tr><td>Status</td></tr></tbody></table></div><div id="external">Overview</div>`, 'unknown.php');
+    const d = dom.window.document;
+    assert.equal(d.querySelector('#sidebar').textContent, '产品');
+    assert.equal(d.querySelector('h1').textContent, '概览');
+    assert.equal(d.querySelector('label').textContent, '状态');
+    assert.equal(d.querySelector('button').textContent, 'Sign in');
+    assert.equal(d.querySelector('em').textContent, 'Name');
+    assert.equal(d.querySelector('td').textContent, 'Status');
+    assert.equal(d.querySelector('#external').textContent, 'Overview');
     dom.window.close();
 });
 

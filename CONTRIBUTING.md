@@ -7,11 +7,11 @@
 ```text
 src/
 ├── translation-state.js    原文记录及导出时的临时还原
-├── site-kit.js             站点共用的文字替换与动态监听工具
+├── site-kit.js             站点共用的翻译引擎：遍历、匹配和动态监听
 ├── sites.json              站点清单、名称和 @match 范围
 ├── sites/
-│   ├── netcup.js           netcup 独立词库、定位及动态内容处理
-│   └── greencloud.js       GreenCloud 独立词库、定位及动态内容处理
+│   ├── netcup.js           netcup 的范围、词库和规则
+│   └── greencloud.js       GreenCloud 的范围、词库和规则
 └── exporter.js             导出器源码、独立版本及权限元数据
 scripts/
 ├── build.cjs               生成并检查安装文件
@@ -22,7 +22,7 @@ tests/                      自动化测试
 uploads/                    本地 HTML 样本，被 Git 忽略
 ```
 
-每个站点保留独立作用域和自己的处理逻辑，避免不同网站互相影响。`site-kit.js` 只提供 `normalize`、`replaceText` 和 `observe` 等通用小工具，范围、词库和匹配规则仍写在站点文件中；新站点可直接复用，无需改造通用引擎。
+遍历页面、匹配词库、处理按钮和属性、监听动态内容都由 `site-kit.js` 完成。站点文件只写自己的范围、词库和少量规则，各站点互不影响；新增网站不需要改引擎。
 
 ## 开始开发
 
@@ -39,7 +39,44 @@ npm test
 ## 新增站点
 
 1. 用导出脚本采集英文界面，样本放在 `uploads/<站点>/`。从 HTML 中的 `meta[name="snapshot-url"]` 读取网址；占位符不能当作真实账号、参数值或翻译词条。不要执行样本脚本。
-2. 在 `src/sites/<id>.js` 编写适配代码。可参考已有站点：使用独立 IIFE，首先检查 `location.origin`、路径及必要的查询/hash 路由，再创建词库和监听器。文件内不添加 `==UserScript==` 元数据。
+2. 在 `src/sites/<id>.js` 写站点配置：使用独立 IIFE，先检查 `location.origin`（以及必要的路径），再调用 `siteKit.start`。文件内不添加 `==UserScript==` 元数据。例如：
+
+   ```js
+   (() => {
+       'use strict';
+       if (location.origin !== 'https://console.example.com') return;
+       const billing = location.pathname.startsWith('/billing');
+
+       siteKit.start({
+           // 允许翻译的区域；范围之外（例如其他扩展注入的界面）一律不碰。
+           scope: '#header, #sidebar, #content, .modal',
+           // 整块都是数据的区域：产品名、主机名、金额等。
+           skipped: '.hostname, .price',
+           // within 里的文字只有位于 except 中才翻译，用于表格等“数据里夹着状态和按钮”的区域。
+           data: [{ within: 'tbody td', except: '.btn, .label' }],
+           // 全站词库：在 scope 内的任何页面都生效。
+           terms: {
+               'Settings': '设置',
+               'Open': '打开',
+           },
+           // 只在某个页面或区域才成立的译法，优先于全站词库。
+           scoped: [
+               { within: '.ticket-status', terms: { 'Open': '待处理' } },
+               { page: billing, terms: { 'Update': '更新付款方式' } },
+           ],
+           // 含变量的句子：只替换固定部分。
+           patterns: [
+               { within: 'h1', match: /^Welcome back, (.+)$/, replace: m => `欢迎回来，${m[1]}` },
+           ],
+       });
+   })();
+   ```
+
+   - 词条默认放进 `terms`。这样没导出过的页面只要出现词库里已有的文字，也会自动翻译，不需要再登记页面。
+   - 只有在别处含义不同的短词（如 `Open`、`Update`、`Name`），或被标签拆开的半句话，才放进 `scoped`。`page` 是站点根据网址算出的布尔值，省略表示所有页面；`within` 是选择器，文字位于其中才生效。
+   - `patterns` 的 `replace(match, word)` 中，`word(text)` 可以查全站词库；加上 `attribute: 'aria-label'` 则只匹配该属性。
+   - 其余选项：`attributes`（要翻译的显示属性，默认 `title`、`placeholder`、`aria-label`）、`namedSubmitHints`（给具名提交按钮加中文提示）、`eligible`（选择器表达不了的规则，`element => boolean`）。
+   - 脚本、样式、输入框、`textarea`、`pre`、`code`、无 `value` 的 `option`、`.notranslate` 等由引擎统一跳过，不必重复写。
 3. 在 `src/sites.json` 增加站点。例如：
 
    ```json
@@ -64,17 +101,18 @@ npm test
 
 ## 适配原则
 
-- 只翻译已确认的固定界面文案，按上下文定位，不全页盲目替换。
+- 只翻译已确认的固定界面文案。匹配方式是整段文字与词条完全相同，不做部分替换。
+- 文章标题、广告、促销这类会更新的网站内容尽量不收；确实要收时放进带 `page` 的 `scoped`，并注明失效后可删除。
 - 产品名称、配置说明、代码、用户资料、编号、IP、域名、价格、日期和工单正文保持原样。动态句子只替换固定部分，保留变量。
-- 用 `translationState.text(node, translated)` 修改文本（`siteKit.replaceText` 在其基础上保留首尾空白），用 `translationState.attribute(element, name, translated)` 修改显示属性；不要绕过这两个接口，否则导出时无法恢复原文。状态记录只使用 WeakMap，不保存用户输入。导出器通过同步事件临时还原本项目的文案，完成或失败后立即恢复中文。
+- 文字和属性都由引擎通过 `translationState` 修改，导出时才能恢复原文；站点文件不要直接改 DOM。状态记录只使用 WeakMap，不保存用户输入。导出器通过同步事件临时还原本项目的文案，完成或失败后立即恢复中文。
 - 不使用 `innerHTML` 重建已有界面。不修改链接、表单提交参数、隐藏值或用户输入，不自动点击或提交。具名 submit 输入按钮的 `value` 会参与提交，保留其原值，可用 `title` / `aria-label` 提供中文提示。
-- 处理动态节点时只匹配已知文案，翻译结果不能再次触发相同替换。跳过脚本、样式、输入区域及站点的数据区域。
-- 未提供的页面、弹窗、Shadow DOM 或嵌入内容不猜测适配。选择器缺乏依据时补充样本。
+- 译文不能与任何词条的原文相同，否则会被再次替换。
+- 数据区域用 `skipped` 和 `data` 保护。Shadow DOM 和嵌入内容不处理；选择器缺乏依据时补充样本，不靠猜测。
 - 导出工具适用于 HTTP/HTTPS，不代表翻译脚本也应申请所有网站权限。
 
 ## 验证
 
-至少检查：固定文字确实翻译；产品名、配置和数据不变；链接、表单值、选中项及事件保留；动态插入后仍生效；重复执行不改变已翻译页面；其他域名和未知页面不受影响。
+至少检查：固定文字确实翻译；产品名、配置和数据不变；链接、表单值、选中项及事件保留；动态插入后仍生效；重复执行不改变已翻译页面；其他域名不受影响；没导出过的页面只翻译词库里已有的文字，数据区域不变。
 
 合成测试随仓库提交。本地脱敏样本可用于补充验证，但不要提交 HTML、账号信息或令牌。需要重新清理本地样本时运行 `npm run sanitize`。
 

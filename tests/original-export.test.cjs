@@ -38,7 +38,7 @@ test('无需关闭翻译：netcup 导出英文文本、标题和按钮，当前�
 });
 
 test('绿云导出原始 placeholder 和按钮，不改变已输入的账号密码', async () => {
-    const { dom, exportPage, snapshot } = setup(`<div class="logincontainer"><label>Email Address</label>
+    const { dom, exportPage, snapshot } = setup(`<div id="main-body" class="logincontainer"><label>Email Address</label>
         <input type="email" name="username" placeholder="Enter email"><input type="password" name="password" placeholder="Password">
         <input type="submit" value="Login"></div>`, 'https://greencloudvps.com/billing/login');
     const d = dom.window.document;

@@ -1,7 +1,8 @@
 (() => {
     'use strict';
     if (location.origin !== 'https://greencloudvps.com' || !location.pathname.startsWith('/billing/')) return;
-    const terms = new Map(Object.entries({
+    // 全站词库：在翻译范围内的任何页面都生效。只在个别页面成立的译法放到下面的 scoped。
+    const terms = {
         'Toggle navigation': '展开 / 收起导航',
         'Docs': '文档',
         'Login': '登录',
@@ -53,7 +54,6 @@
         'Please enter the characters you see in the image below into the text box provided. This is required to prevent automated submissions.':
             '请在文本框中输入下方图片中的字符，以防止自动化提交。',
         'Your Info': '您的资料',
-        'Update': '更新资料',
         'Quotes': '报价单',
         'Invoices': '账单',
         'Enter a question here to search our knowledgebase for answers...': '在此输入问题，搜索知识库中的答案……',
@@ -102,8 +102,6 @@
         'Manage Product': '管理产品',
         'Previous': '上一页',
         'Next': '下一页',
-        'Show': '每页显示',
-        'entries': '条',
         'All': '全部',
         'Actions': '操作',
         'Place a New Order': '提交新订单',
@@ -184,16 +182,6 @@
         'Articles related to your KVM VPS': 'KVM VPS 相关文章',
         'Pre-sales Questions & Answers': '售前问答',
         'Most Popular Articles': '热门文章',
-        'How to Install Windows Updates on a Windows 2012, 2008 R2 and 2003 Server': '如何在 Windows Server 2012、2008 R2 和 2003 上安装更新',
-        'Windows updates are commonly scheduled in our environment on a staggered basis. However, should...': '我们通常会分批安排 Windows 更新。不过，如果……',
-        'How do I upgrade or downgrade my service?': '如何升级或降级我的服务？',
-        'I. If you would like to upgrade your service, we have a convenient process to do just that....': 'I. 如果您希望升级服务，我们提供了便捷的操作流程……',
-        'Red Hat / CentOS IPv6 Network Configuration': 'Red Hat / CentOS IPv6 网络配置',
-        'Firstly, log in to your SolusVM Control Panel, choose your VPS and navigate to the Network...': '首先登录 SolusVM 控制面板，选择 VPS，然后进入网络设置……',
-        'How to enable .NET Framework 3.5 on Windows Server 2008/2012': '如何在 Windows Server 2008/2012 上启用 .NET Framework 3.5',
-        'I. Windows Server 2008:The .NET Framework 3.5 SP1 (also referred to as .NET Framework 3.5.1) is a...': 'I. Windows Server 2008：.NET Framework 3.5 SP1（也称为 .NET Framework 3.5.1）是……',
-        'How to Extend the Hard drive after upgrading VPS': '升级 VPS 后如何扩展硬盘',
-        '1. For KVM VPS.First log in to your SolusVM Control Panel, mount the Gparted iso and Choose the...': '1. 对于 KVM VPS，首先登录 SolusVM 控制面板，挂载 Gparted ISO，并选择……',
         'Product Addons': '产品附加组件',
         'Renew Domains': '续费域名',
         '- Choose Another Category -': '- 选择其他类别 -',
@@ -330,111 +318,63 @@
         'Date Sent': '发送日期',
         'Message Subject': '邮件主题',
         'View Message': '查看邮件',
-    }));
-    const commonScope = '#header, #main-menu, #sub-menu, .content-overlay > h1, #footer';
-    // WHMCS 的 clientarea.php 使用 action 区分子页面；未提供的子页只处理公共导航。
+    };
     const path = location.pathname.replace(/\/$/, '');
-    const params = new URLSearchParams(location.search);
-    const action = params.get('action');
-    const home = path === '/billing/clientarea.php' && !action;
-    const login = /^\/billing\/(?:login|dologin\.php)$/.test(path);
-    const lists = path === '/billing/clientarea.php' && ['services', 'invoices', 'quotes', 'details', 'security', 'emails'].includes(action);
-    const addons = path === '/billing/cart.php' && (params.get('gid') === 'addons' || Boolean(document.querySelector('#Secondary_Sidebar-Categories-Addons.active')));
-    const ticketDepartments = path === '/billing/submitticket.php' && !params.has('step') && !params.has('deptid');
-    const supported = home || login || lists || addons || ticketDepartments || [
-        '/billing/account/paymentmethods', '/billing/account/contacts', '/billing/account/users', '/billing/affiliates.php', '/billing/announcements',
-        '/billing/download', '/billing/knowledgebase', '/billing/serverstatus.php',
-        '/billing/service-renewals', '/billing/store/13th-birthday-sale', '/billing/supporttickets.php',
-    ].includes(path);
-    const homeScope = '.header-lined, .panel-heading, .panel-footer, .tiles .title, .home-kb-search, #servicesPanel .div-service-status, #servicesPanel .div-service-buttons, #servicesPanel .btn-view-more, #ticketsPanel .label, #ticketsPanel small, #Secondary_Sidebar-Client_Contacts-No_Contacts';
-    const scope = `${commonScope}${home ? `, ${homeScope}` : ''}${login ? ', .logincontainer' : ''}${supported ? ', #main-body, #modalAjax, #modalGeneratePassword, #fullpage-overlay, #recommendationsModal' : ''}`;
-    const skipped = 'script, style, noscript, textarea, option:not([value]), select[name="productid"], select[name="country"], select[name="state"], .country-list, .selected-dial-code, .selected-flag, pre, code, #languageChooserContent, .div-service-name, [menuitemname="Client Details"] .panel-body, .ticket-number, .ticket-subject, .recent-ticket .truncate, .recent-ticket .pull-right, .service-renewal h3, .service-renewal h4, .product-desc, .feature-value, .summary-totals .float-right, .price, .amt, .stat, .badge, [contenteditable]:not([contenteditable="false"]), .notranslate, [translate="no"]';
-    const { normalize } = siteKit;
-    function eligible(el) {
-        if (el.closest(skipped) || !el.closest(scope)) return false;
-        if (el.closest('.product header') && !el.closest('.qty')) return false;
-        if (el.closest('select[name="contactid"], select[name="billingcid"]') && !['Add New Contact', 'Use Default Contact (Details Above)'].includes(normalize(el.textContent))) return false;
-        // 正文数据和主题不做词库匹配；只处理已识别的状态、操作按钮及空表提示。
-        if (el.closest('tbody td') && !el.closest('.btn, button, .label, .status, .textgreen, .textgrey, .dataTables_empty')) return false;
-        if (el.closest('#ticketsPanel .list-group-item') && !el.closest('.label, small')) return false;
-        return true;
-    }
+    // WHMCS 的 clientarea.php 用 action 区分子页面，不带 action 的才是首页。
+    const home = path === '/billing/clientarea.php' && !new URLSearchParams(location.search).get('action');
+    const fixedContacts = ['Add New Contact', 'Use Default Contact (Details Above)'];
 
-    function translateText(node) {
-        const parent = node.parentElement;
-        if (!parent || !eligible(parent)) return;
-        const original = normalize(node.data);
-        let translated = terms.get(original);
-        if (!translated && path === '/billing/account/users' && parent.matches('p')) {
-            const match = /^([\d,]+) Users? Found$/.exec(original);
-            if (match) translated = `找到 ${match[1]} 位用户`;
-        }
-        if (!translated && parent.matches('.dataTables_info')) {
-            const match = /^Showing ([\d,]+) to ([\d,]+) of ([\d,]+) entries(?: \(filtered from ([\d,]+) total entries\))?$/.exec(original);
-            if (match) translated = `显示第 ${match[1]} 至 ${match[2]} 条，共 ${match[3]} 条${match[4] ? `（从 ${match[4]} 条记录中筛选）` : ''}`;
-        }
-        if (!translated && parent.matches('.panel-title')) {
-            const match = /^(\d+) Invoices? Due$/.exec(original);
-            if (match) translated = `${match[1]} 张待付账单`;
-        }
-        if (!translated && parent.matches('.qty')) {
-            const match = /^(\d+) Available$/.exec(original);
-            if (match) translated = `剩余 ${match[1]} 件`;
-        }
-        if (!translated && parent.matches('.service-renewal > p') && original.startsWith('Next Due Date: ')) {
-            translated = `下次到期日：${original.slice('Next Due Date: '.length)}`;
-        }
-        if (!translated && parent.closest('.kbcategories, .sidebar, .sidebar-collapsed')) {
-            const match = /^(Account\/Billing|Pre-Sales) (\(\d+\))$/.exec(original);
-            if (match) translated = `${terms.get(match[1])} ${match[2]}`;
-        }
-        // 只替换固定前缀，姓名和时间均原样保留，不写入词库。
-        if (!translated && parent.matches('#Secondary_Navbar-Account > a')) {
-            const match = /^Hello,\s*(.+)!$/.exec(original);
-            if (match) translated = `您好，${match[1]}！`;
-        }
-        if (!translated && home && parent.matches('.header-lined h1')) {
-            const match = /^Welcome Back,\s*(.+)$/.exec(original);
-            if (match) translated = `欢迎回来，${match[1]}`;
-        }
-        if (!translated && parent.matches('#ticketsPanel small') && original.startsWith('Last Updated: ')) {
-            translated = `最后更新：${original.slice('Last Updated: '.length)}`;
-        }
-        if (!translated && parent.matches('#footer .footer-copy')) {
-            const match = /^Copyright © (\d{4}) GreenCloud\. All Rights Reserved\.$/.exec(original);
-            if (match) translated = `版权所有 © ${match[1]} GreenCloud。保留所有权利。`;
-        }
-        if (translated && translated !== original) siteKit.replaceText(node, translated);
-    }
-    function translate(root) {
-        if (root.nodeType === Node.TEXT_NODE) { translateText(root); return; }
-        if (root.nodeType !== Node.ELEMENT_NODE || root.closest(skipped)) return;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) translateText(walker.currentNode);
-        for (const el of [root, ...root.querySelectorAll('[title], [placeholder], [aria-label], input[type="submit"], input[type="button"]:not([name]), input[type="reset"]:not([name])')]) {
-            if (!eligible(el)) continue;
-            for (const attr of ['title', 'placeholder', 'aria-label']) {
-                const original = normalize(el.getAttribute(attr) || '');
-                let translated = terms.get(original);
-                if (!translated && attr === 'aria-label' && el.matches('th')) {
-                    const match = /^(.*): activate to sort column (ascending|descending)$/.exec(original);
-                    if (match) translated = `${terms.get(match[1]) || match[1]}${match[1] ? '：' : ''}点击以${match[2] === 'ascending' ? '升序' : '降序'}排列`;
-                }
-                if (translated) translationState.attribute(el, attr, translated);
-            }
-            if (el.matches('input[type="submit"]:not([name]), input[type="button"]:not([name]), input[type="reset"]:not([name])')) {
-                const translated = terms.get(normalize(el.value));
-                if (translated) translationState.attribute(el, 'value', translated);
-            } else if (el.matches('input[type="submit"][name]')) {
-                // 具名提交按钮的 value 会参与提交，只增加中文提示，不改变业务值。
-                const translated = terms.get(normalize(el.value));
-                if (translated) {
-                    if (!el.hasAttribute('title')) translationState.attribute(el, 'title', translated);
-                    if (!el.hasAttribute('aria-label')) translationState.attribute(el, 'aria-label', translated);
-                }
-            }
-        }
-    }
-    for (const root of document.querySelectorAll(scope)) translate(root);
-    siteKit.observe(scope, translate, ['title', 'placeholder', 'aria-label', 'value']);
+    siteKit.start({
+        scope: '#header, #main-menu, #sub-menu, .content-overlay > h1, #footer, #main-body, #modalAjax, #modalGeneratePassword, #fullpage-overlay, #recommendationsModal',
+        // 产品名、配置、金额、编号、工单主题等数据区域。
+        skipped: 'select[name="productid"], select[name="country"], select[name="state"], .country-list, .selected-dial-code, .selected-flag, #languageChooserContent, .div-service-name, [menuitemname="Client Details"] .panel-body, .ticket-number, .ticket-subject, .recent-ticket .truncate, .recent-ticket .pull-right, .service-renewal h3, .service-renewal h4, .product-desc, .feature-value, .summary-totals .float-right, .price, .amt, .stat, .badge',
+        data: [
+            // 表格正文是客户数据，只处理状态、操作按钮及空表提示。
+            { within: 'tbody td', except: '.btn, button, .label, .status, .textgreen, .textgrey, .dataTables_empty' },
+            { within: '#ticketsPanel .list-group-item', except: '.label, small' },
+            { within: '.product header', except: '.qty' },
+        ],
+        // 联系人下拉框里是联系人姓名，只有两个固定选项可以翻译。
+        eligible: element => !element.closest('select[name="contactid"], select[name="billingcid"]') || fixedContacts.includes(siteKit.normalize(element.textContent)),
+        namedSubmitHints: true,
+        terms,
+        scoped: [
+            { page: home, terms: {
+                'Update': '更新资料',
+            } },
+            { within: '.dataTables_length', terms: {
+                'Show': '每页显示',
+                'entries': '条',
+            } },
+            // 知识库热门文章属于网站内容，网站更新后会失效，失效时可整段删除。
+            { page: path === '/billing/knowledgebase', terms: {
+                'How to Install Windows Updates on a Windows 2012, 2008 R2 and 2003 Server': '如何在 Windows Server 2012、2008 R2 和 2003 上安装更新',
+                'Windows updates are commonly scheduled in our environment on a staggered basis. However, should...': '我们通常会分批安排 Windows 更新。不过，如果……',
+                'How do I upgrade or downgrade my service?': '如何升级或降级我的服务？',
+                'I. If you would like to upgrade your service, we have a convenient process to do just that....': 'I. 如果您希望升级服务，我们提供了便捷的操作流程……',
+                'Red Hat / CentOS IPv6 Network Configuration': 'Red Hat / CentOS IPv6 网络配置',
+                'Firstly, log in to your SolusVM Control Panel, choose your VPS and navigate to the Network...': '首先登录 SolusVM 控制面板，选择 VPS，然后进入网络设置……',
+                'How to enable .NET Framework 3.5 on Windows Server 2008/2012': '如何在 Windows Server 2008/2012 上启用 .NET Framework 3.5',
+                'I. Windows Server 2008:The .NET Framework 3.5 SP1 (also referred to as .NET Framework 3.5.1) is a...': 'I. Windows Server 2008：.NET Framework 3.5 SP1（也称为 .NET Framework 3.5.1）是……',
+                'How to Extend the Hard drive after upgrading VPS': '升级 VPS 后如何扩展硬盘',
+                '1. For KVM VPS.First log in to your SolusVM Control Panel, mount the Gparted iso and Choose the...': '1. 对于 KVM VPS，首先登录 SolusVM 控制面板，挂载 Gparted ISO，并选择……',
+            } },
+        ],
+        // 只替换固定部分，姓名、数量和时间原样保留，不写入词库。
+        patterns: [
+            { page: path === '/billing/account/users', within: 'p', match: /^([\d,]+) Users? Found$/, replace: m => `找到 ${m[1]} 位用户` },
+            { within: '.dataTables_info', match: /^Showing ([\d,]+) to ([\d,]+) of ([\d,]+) entries(?: \(filtered from ([\d,]+) total entries\))?$/,
+                replace: m => `显示第 ${m[1]} 至 ${m[2]} 条，共 ${m[3]} 条${m[4] ? `（从 ${m[4]} 条记录中筛选）` : ''}` },
+            { within: '.panel-title', match: /^(\d+) Invoices? Due$/, replace: m => `${m[1]} 张待付账单` },
+            { within: '.qty', match: /^(\d+) Available$/, replace: m => `剩余 ${m[1]} 件` },
+            { within: '.service-renewal > p', match: /^Next Due Date: (.+)$/, replace: m => `下次到期日：${m[1]}` },
+            { within: '.kbcategories, .sidebar, .sidebar-collapsed', match: /^(Account\/Billing|Pre-Sales) (\(\d+\))$/, replace: (m, word) => `${word(m[1])} ${m[2]}` },
+            { within: '#Secondary_Navbar-Account > a', match: /^Hello,\s*(.+)!$/, replace: m => `您好，${m[1]}！` },
+            { page: home, within: '.header-lined h1', match: /^Welcome Back,\s*(.+)$/, replace: m => `欢迎回来，${m[1]}` },
+            { within: '#ticketsPanel small', match: /^Last Updated: (.+)$/, replace: m => `最后更新：${m[1]}` },
+            { within: '#footer .footer-copy', match: /^Copyright © (\d{4}) GreenCloud\. All Rights Reserved\.$/, replace: m => `版权所有 © ${m[1]} GreenCloud。保留所有权利。` },
+            { attribute: 'aria-label', within: 'th', match: /^(.*): activate to sort column (ascending|descending)$/,
+                replace: (m, word) => `${word(m[1]) || m[1]}${m[1] ? '：' : ''}点击以${m[2] === 'ascending' ? '升序' : '降序'}排列` },
+        ],
+    });
 })();
